@@ -1,0 +1,280 @@
+import { useMemo, useState, useEffect } from 'react';
+import { useOrders, useSettings } from '@/hooks/useDatabase';
+import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Send, MessageCircle, CheckCircle2, SkipForward, Users } from 'lucide-react';
+import { toast } from 'sonner';
+import { logActivity } from '@/lib/activity-log';
+
+const sanitizePhone = (phone: string) => phone.replace(/[^\d]/g, '');
+
+type Customer = { name: string; phone: string; lastOrder: string; orderCount: number; status: string; totalSpend: number };
+
+const templates: Record<string, string> = {
+  elite: `Hello {name}! 👑✨\n\nYou are one of our Elite Customers at {site} — thank you for trusting us! ❤️\n\n🎁 NEW ARRIVALS just dropped — Samsung, Apple, JBL & more\n🔥 LIMITED-TIME DEALS only for our loyal customers\n🚚 FREE Delivery across Saudi Arabia\n💵 Cash on Delivery available\n\n👉 Visit now: ${window.location.origin}/shop\n\nReply with your favourite product and we'll reserve it instantly. 🙌\n\n— {site} Team 🇸🇦`,
+  sale: `Hi {name}! 🔥\n\nFLASH SALE at {site}! 🎉\n\nUp to 50% OFF on top electronics — Samsung, Apple, JBL & more.\n\n🚚 Free delivery across Saudi Arabia\n💵 Cash on Delivery\n⏰ Limited time only!\n\nShop now: ${window.location.origin}/shop\n\n— {site}`,
+  new_arrival: `Hi {name}! 📱✨\n\nFresh new arrivals just landed at {site}!\n\nCheck out the latest Samsung, Apple & JBL collection — latest models, limited stock.\n\n👉 ${window.location.origin}/shop\n\nFree delivery + COD available 🇸🇦\n\n— {site}`,
+  video_review: `Hello {name}! 🎉\n\nGreat news — your order has been delivered successfully! ✅ We hope you love your new purchase.\n\nWe have an *exclusive offer* just for you:\n\n🎥 *Give us a quick video review* using your product\n🎁 *Get 40% OFF* on *any ONE item* of your choice!\n\nHow it works:\n1️⃣ Record a short video (10-30 sec) of your product\n2️⃣ Send it to us on WhatsApp\n3️⃣ We will send you a personal *40% discount code* instantly\n\nIt's our way of saying THANK YOU for trusting {site}. ❤️\n\nReady? Just reply with *"I want to review!"* and we will guide you.\n\n— {site} Team 🇸🇦`,
+  first_order: `Hi {name}! 🎉\n\nWelcome to the {site} family! ❤️\n\nThank you for your *first order* with us. We are preparing it with extra care and it will be on its way to you very soon. 🚚\n\nAs a warm welcome, here is a special gift for your *next order*:\n🎁 Use code *WELCOME20* for 20% OFF\n\n👉 Browse more: ${window.location.origin}/shop\n\nWe hope you love your purchase. If you need anything, just reply here!\n\n— {site} Team 🇸🇦`,
+  abandoned_cart: `Hi {name}! 👋\n\nWe noticed you were checking out some amazing products at {site} but didn't complete your order. 😊\n\nYour cart is still waiting for you — and so are these great deals!\n\n🚚 FREE Delivery across Saudi Arabia\n💵 Cash on Delivery available\n🔥 Stocks are limited — don't miss out!\n\nComplete your order now:\n👉 ${window.location.origin}/shop\n\nNeed help? Just reply here and we will assist you. 🙌\n\n— {site} Team 🇸🇦`,
+  referral: `Hi {name}! 💙\n\nLove shopping at {site}? Share the love and *earn rewards*!\n\nRefer a friend and both of you get:\n🎁 *15% OFF* your next order\n🚚 FREE delivery on referral orders\n\nHow it works:\n1️⃣ Share this message with friends & family\n2️⃣ They place their first order\n3️⃣ You both receive a discount code automatically!\n\n👉 ${window.location.origin}/shop\n\nThank you for being an amazing customer. ❤️\n\n— {site} Team 🇸🇦`,
+  weekend_special: `Hi {name}! 🌟\n\nWEEKEND SPECIAL at {site}! 🎉\n\nThis weekend only — grab your favourite Samsung, Apple & JBL products at *unbeatable prices*!\n\n🔥 *BUY 2 GET 1 FREE* on selected items\n🚚 FREE delivery across Saudi Arabia\n💵 Cash on Delivery\n⏰ Offer ends Sunday midnight!\n\nDon't wait — shop now:\n👉 ${window.location.origin}/shop\n\n— {site} Team 🇸🇦`,
+  restock: `Hi {name}! 📦✨\n\nGREAT NEWS from {site}! 🎉\n\nThe products you were looking for are *BACK IN STOCK*! 🔥\n\nMany of our best-selling Samsung, Apple & JBL products — including items that were sold out — have just been *restocked*. Don't miss your chance this time!\n\n📱 Fresh stock, all models available\n🚚 FREE Delivery across Saudi Arabia\n💵 Cash on Delivery\n⏰ Stocks move fast — order before they're gone again!\n\n👉 Shop now: ${window.location.origin}/shop\n\nReply with the product you want and we'll reserve it for you instantly. 🙌\n\n— {site} Team 🇸🇦`,
+  custom: ``,
+};
+
+const templateLabels: Record<string, string> = {
+  elite: '👑 Elite Customer',
+  sale: '🔥 Flash Sale',
+  new_arrival: '✨ New Arrivals',
+  video_review: '🎥 Video Review Offer',
+  first_order: '🎉 First Order Welcome',
+  abandoned_cart: '🛒 Abandoned Cart',
+  referral: '💙 Refer & Earn',
+  weekend_special: '🌟 Weekend Special',
+  restock: '📦 Back In Stock',
+  custom: '✍️ Custom Message',
+};
+
+const BulkWhatsAppPage = () => {
+  const { data: orders = [], isLoading } = useOrders();
+  const { data: settings } = useSettings();
+  const siteName = settings?.site_name || 'Foysal Electronics';
+
+  const [templateKey, setTemplateKey] = useState<string>('elite');
+  const [message, setMessage] = useState<string>(templates.elite);
+  const [filter, setFilter] = useState<'all' | 'delivered' | 'pending' | 'confirmed' | 'high_value'>('delivered');
+  const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [sent, setSent] = useState<Set<string>>(new Set());
+
+  const customers = useMemo<Customer[]>(() => {
+    const map = new Map<string, Customer>();
+    for (const o of orders) {
+      const phone = sanitizePhone(o.customer_phone || '');
+      if (!phone) continue;
+      const existing = map.get(phone);
+      if (existing) {
+        existing.orderCount += 1;
+        existing.totalSpend += Number(o.total || 0);
+        if (new Date(o.created_at) > new Date(existing.lastOrder)) {
+          existing.lastOrder = o.created_at;
+          existing.status = o.status;
+          existing.name = o.customer_name || existing.name;
+        }
+      } else {
+        map.set(phone, {
+          phone,
+          name: o.customer_name || 'Customer',
+          lastOrder: o.created_at,
+          orderCount: 1,
+          status: o.status,
+          totalSpend: Number(o.total || 0),
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => new Date(b.lastOrder).getTime() - new Date(a.lastOrder).getTime());
+  }, [orders]);
+
+  const filtered = useMemo(() => {
+    return customers.filter(c => {
+      if (filter === 'high_value') return c.totalSpend > 40;
+      if (filter !== 'all' && c.status !== filter) return false;
+      if (search) {
+        const q = search.toLowerCase();
+        if (!c.name.toLowerCase().includes(q) && !c.phone.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [customers, filter, search]);
+
+  useEffect(() => {
+    setSelected(new Set(filtered.map(c => c.phone)));
+  }, [filtered]);
+
+  const handleTemplateChange = (key: string) => {
+    setTemplateKey(key);
+    setMessage(templates[key] || '');
+  };
+
+  const renderMessage = (name: string) =>
+    message.replace(/\{name\}/g, name).replace(/\{site\}/g, siteName);
+
+  const toggle = (phone: string) => {
+    const next = new Set(selected);
+    next.has(phone) ? next.delete(phone) : next.add(phone);
+    setSelected(next);
+  };
+
+  const sendTo = (c: Customer) => {
+    const url = `https://wa.me/${c.phone}?text=${encodeURIComponent(renderMessage(c.name))}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setSent(prev => new Set(prev).add(c.phone));
+    logActivity({
+      action: 'whatsapp.bulk_send',
+      entity_type: 'customer',
+      entity_id: c.phone,
+      description: `Bulk WhatsApp sent to ${c.name} (${c.phone}) — ${templateLabels[templateKey]}`,
+    });
+  };
+
+  const sendAll = async () => {
+    const pending = filtered.filter(c => selected.has(c.phone) && !sent.has(c.phone));
+    if (pending.length === 0) return toast.info('No pending recipients');
+    if (!window.confirm(`Open ${pending.length} WhatsApp tabs? Browser may block — allow popups for this site.`)) return;
+    for (let i = 0; i < pending.length; i++) {
+      const c = pending[i];
+      setTimeout(() => sendTo(c), i * 600); // stagger 600ms to avoid popup block
+    }
+    toast.success(`Opening ${pending.length} WhatsApp chats…`);
+  };
+
+  const resetSent = () => setSent(new Set());
+
+  const selectedCount = filtered.filter(c => selected.has(c.phone)).length;
+  const pendingCount = filtered.filter(c => selected.has(c.phone) && !sent.has(c.phone)).length;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="font-heading text-2xl md:text-3xl font-bold uppercase tracking-wider text-foreground">Bulk WhatsApp Sender</h1>
+        <p className="font-body text-sm text-muted-foreground mt-1">
+          Send promotional messages to all customers via WhatsApp Web. {customers.length} unique customers found.
+        </p>
+      </div>
+
+      <div className="grid lg:grid-cols-3 gap-6">
+        {/* Left: Message composer */}
+        <div className="lg:col-span-1 space-y-4">
+          <div className="bg-card border border-border rounded-lg p-5">
+            <Label className="font-body text-xs uppercase tracking-wider">Template</Label>
+            <div className="flex flex-wrap gap-1.5 mt-2 mb-4">
+              {Object.keys(templates).map(key => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleTemplateChange(key)}
+                  className={`px-3 py-1.5 rounded-md font-body text-xs font-medium border transition-colors ${
+                    templateKey === key
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-card text-muted-foreground border-border hover:border-primary/30 hover:text-foreground'
+                  }`}
+                >
+                  {templateLabels[key]}
+                </button>
+              ))}
+            </div>
+
+            <Label className="font-body text-xs uppercase tracking-wider">Message</Label>
+            <Textarea
+              value={message}
+              onChange={e => setMessage(e.target.value)}
+              rows={14}
+              className="font-body text-sm mt-2"
+              placeholder="Use {name} and {site} as placeholders"
+            />
+            <p className="font-body text-xs text-muted-foreground mt-1">
+              Placeholders: <code>{'{name}'}</code> and <code>{'{site}'}</code>
+            </p>
+          </div>
+
+          <div className="bg-card border border-border rounded-lg p-5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-body text-sm text-muted-foreground">Selected</span>
+              <span className="font-heading text-lg font-bold text-foreground">{selectedCount}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="font-body text-sm text-muted-foreground">Sent</span>
+              <span className="font-heading text-lg font-bold text-green-600">{sent.size}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="font-body text-sm text-muted-foreground">Pending</span>
+              <span className="font-heading text-lg font-bold text-amber-600">{pendingCount}</span>
+            </div>
+            <Button
+              onClick={sendAll}
+              disabled={pendingCount === 0 || !message.trim()}
+              className="w-full gap-2 bg-green-600 hover:bg-green-700 text-white mt-2"
+            >
+              <Send className="w-4 h-4" /> Send to {pendingCount} customers
+            </Button>
+            {sent.size > 0 && (
+              <Button variant="outline" onClick={resetSent} className="w-full gap-2">
+                Reset sent list
+              </Button>
+            )}
+            <div className="text-[11px] text-muted-foreground mt-2 leading-relaxed">
+              ⚠️ Allow popups for this site. Each message opens a new WhatsApp Web tab — tap <b>Send</b> in each. Tabs open 0.6s apart to avoid browser blocking.
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Customer list */}
+        <div className="lg:col-span-2 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              placeholder="Search name or phone…"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              className="max-w-xs"
+            />
+            <div className="flex gap-1.5">
+              {(['all', 'delivered', 'confirmed', 'pending', 'high_value'] as const).map(f => (
+                <button
+                  key={f}
+                  onClick={() => setFilter(f)}
+                  className={`px-3 py-1.5 rounded-md font-body text-xs font-medium border capitalize transition-colors ${
+                    filter === f ? 'bg-primary text-primary-foreground border-primary' : 'bg-card text-muted-foreground border-border hover:text-foreground'
+                  }`}
+                >
+                  {f === 'high_value' ? '40K+' : f}
+                </button>
+              ))}
+            </div>
+            <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+              <Users className="w-3.5 h-3.5" /> {filtered.length} customers
+            </div>
+          </div>
+
+          <div className="bg-card border border-border rounded-lg overflow-hidden">
+            <div className="max-h-[600px] overflow-y-auto divide-y divide-border">
+              {isLoading ? (
+                <p className="p-6 text-center text-sm text-muted-foreground">Loading…</p>
+              ) : filtered.length === 0 ? (
+                <p className="p-6 text-center text-sm text-muted-foreground">No customers match filters</p>
+              ) : filtered.map(c => {
+                const isSelected = selected.has(c.phone);
+                const isSent = sent.has(c.phone);
+                return (
+                  <div key={c.phone} className={`flex items-center gap-3 p-3 hover:bg-secondary/30 ${isSent ? 'opacity-60' : ''}`}>
+                    <Checkbox checked={isSelected} onCheckedChange={() => toggle(c.phone)} />
+                    <div className="flex-1 min-w-0">
+                      <p className="font-body text-sm font-semibold text-foreground truncate">{c.name}</p>
+                      <p className="font-body text-xs text-muted-foreground">
+                        +{c.phone} · {c.orderCount} order{c.orderCount > 1 ? 's' : ''} · {c.totalSpend.toFixed(0)} SAR · last: {c.status}
+                      </p>
+                    </div>
+                    {isSent ? (
+                      <span className="flex items-center gap-1 text-xs text-green-600 font-medium">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Sent
+                      </span>
+                    ) : (
+                      <Button size="sm" variant="outline" onClick={() => sendTo(c)} className="gap-1.5 text-green-700 border-green-600/40 hover:bg-green-50">
+                        <MessageCircle className="w-3.5 h-3.5" /> Send
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default BulkWhatsAppPage;

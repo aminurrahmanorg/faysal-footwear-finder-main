@@ -1,0 +1,296 @@
+import { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Search, SlidersHorizontal, LayoutGrid, Cpu, ChevronRight } from 'lucide-react';
+import { getCategoryIcon } from '@/lib/category-icons';
+import { matchesCatalogueSearch } from '@/lib/catalogue-search';
+import { Link } from 'react-router-dom';
+import { useActiveProducts, useActiveBanners } from '@/hooks/useDatabase';
+import { useActiveCategories } from '@/hooks/useCategories';
+import { useAllProductCategories } from '@/hooks/useProductCategories';
+import { useAllVariationsForProducts } from '@/hooks/useProductVariations';
+import { useLanguage } from '@/context/LanguageContext';
+import ProductCard from '@/components/ProductCard';
+import Navbar from '@/components/Navbar';
+import Footer from '@/components/Footer';
+import { motion } from 'framer-motion';
+
+const SHOP_FILTERS_KEY = 'shop:filters';
+
+const ShopPage = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { data: dbProducts = [], isLoading } = useActiveProducts();
+  const { data: dbCategories = [] } = useActiveCategories();
+  const { data: allBanners = [] } = useActiveBanners();
+  const shopTopBanners = allBanners.filter(b => b.position === 'shop_top');
+  const { data: productCategoryLinks = [] } = useAllProductCategories();
+  const { t } = useLanguage();
+
+  // Restore filters from sessionStorage if URL has none (e.g. user clicked the Shop nav link)
+  useEffect(() => {
+    if (!searchParams.get('size') && !searchParams.get('category') && !searchParams.get('q')) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(SHOP_FILTERS_KEY) || 'null');
+        if (saved && (saved.size || saved.category)) {
+          const next = new URLSearchParams(searchParams);
+          if (saved.size) next.set('size', saved.size);
+          if (saved.category) next.set('category', saved.category);
+          setSearchParams(next, { replace: true });
+        }
+      } catch {}
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const categoryFilter = searchParams.get('category') || '';
+  const sizeFilter = searchParams.get('size') || '';
+
+  // Persist current filters so they survive navigation away and back
+  useEffect(() => {
+    sessionStorage.setItem(SHOP_FILTERS_KEY, JSON.stringify({ size: sizeFilter, category: categoryFilter }));
+  }, [sizeFilter, categoryFilter]);
+
+  const setSizeFilter = (sz: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (sz) next.set('size', sz); else next.delete('size');
+    setSearchParams(next);
+  };
+  const search = searchParams.get('q') || '';
+  const setSearch = (value: string) => {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev);
+      if (value) next.set('q', value); else next.delete('q');
+      return next;
+    }, { replace: true });
+  };
+  const [priceRange, setPriceRange] = useState<[number, number]>([0, 10000]);
+  const [showFilters, setShowFilters] = useState(false);
+
+  const productIds = useMemo(() => dbProducts.map(p => p.id), [dbProducts]);
+  const { data: allVariations = [] } = useAllVariationsForProducts(productIds);
+
+  // Build a map: productId -> Set of in-stock sizes (from variations + fallback to product.sizes if product.stock>0)
+  const inStockSizesByProduct = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    const add = (pid: string, raw: any) => {
+      const key = String(raw ?? '').trim().toUpperCase();
+      if (!key) return;
+      if (!map.has(pid)) map.set(pid, new Set());
+      map.get(pid)!.add(key);
+    };
+    allVariations.forEach(v => {
+      if (v.stock > 0) add(v.product_id, v.size);
+    });
+    dbProducts.forEach(p => {
+      const hasAnyVariation = allVariations.some(v => v.product_id === p.id);
+      if (!hasAnyVariation && (p.stock ?? 0) > 0) {
+        (p.sizes || []).forEach(s => add(p.id, s));
+      }
+    });
+    return map;
+  }, [allVariations, dbProducts]);
+
+  const availableSizes = useMemo(() => {
+    const set = new Set<string>();
+    inStockSizesByProduct.forEach(sizes => sizes.forEach(s => set.add(s)));
+    return Array.from(set).sort((a, b) => {
+      const na = Number(a), nb = Number(b);
+      if (!isNaN(na) && !isNaN(nb)) return na - nb;
+      return a.localeCompare(b);
+    });
+  }, [inStockSizesByProduct]);
+
+  const products = useMemo(() => {
+    return dbProducts.map(p => ({
+      id: p.id, name: p.name, brand: p.brand, price: Number(p.price),
+      originalPrice: p.original_price ? Number(p.original_price) : undefined,
+      category: p.category as any, image: p.image, images: p.images || [p.image],
+      sizes: p.sizes || [], colors: p.colors || [], description: p.description || '',
+      rating: Number(p.rating) || 4.5, reviews: p.reviews || 0,
+      isTrending: p.is_trending || false, isNew: p.is_new || false,
+    }));
+  }, [dbProducts]);
+
+  const filtered = useMemo(() => {
+    const activeCategory = dbCategories.find(c => c.slug === categoryFilter);
+    const productIdsInCategory = activeCategory
+      ? new Set(productCategoryLinks.filter(l => l.category_id === activeCategory.id).map(l => l.product_id))
+      : null;
+    return products.filter(p => {
+      if (categoryFilter) {
+        const inLegacy = p.category === categoryFilter;
+        const inLinks = productIdsInCategory?.has(p.id) ?? false;
+        if (!inLegacy && !inLinks) return false;
+      }
+      if (!matchesCatalogueSearch(p, search)) return false;
+      if (p.price < priceRange[0] || p.price > priceRange[1]) return false;
+      if (sizeFilter) {
+        const sizes = inStockSizesByProduct.get(p.id);
+        if (!sizes || !sizes.has(sizeFilter.toUpperCase())) return false;
+      }
+      return true;
+    });
+    }, [products, categoryFilter, search, priceRange, sizeFilter, inStockSizesByProduct, dbCategories, productCategoryLinks]);
+
+  const setCategory = (cat: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (cat) next.set('category', cat); else next.delete('category');
+    setSearchParams(next);
+    setShowFilters(false);
+  };
+
+  const activeCategoryName = dbCategories.find(c => c.slug === categoryFilter)?.name;
+
+  return (
+    <div className="min-h-screen bg-background">
+      <Navbar />
+      <div className="">
+        {shopTopBanners.length > 0 && (
+          <div className="w-full flex flex-col">
+            {shopTopBanners.map(b => {
+              const content = (
+                <div className="relative w-full h-48 sm:h-64 md:h-80 overflow-hidden bg-muted">
+                  <img src={b.image_url} alt={b.title} className="w-full h-full object-contain" />
+                  {(b.title || b.subtitle) && (
+                    <div className="absolute inset-0 bg-gradient-to-r from-primary/60 via-primary/20 to-transparent flex items-center px-4 md:px-8">
+                      <div>
+                        {b.title && <h3 className="font-heading text-sm md:text-lg font-bold uppercase tracking-wider text-primary-foreground leading-tight">{b.title}</h3>}
+                        {b.subtitle && <p className="font-body text-[10px] md:text-xs text-primary-foreground/80">{b.subtitle}</p>}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+              return b.link_url
+                ? <Link key={b.id} to={b.link_url} className="block hover:opacity-95 transition-opacity">{content}</Link>
+                : <div key={b.id}>{content}</div>;
+            })}
+          </div>
+        )}
+        <div className="container mx-auto px-4 lg:px-8">
+          <div className="relative mt-6 overflow-hidden rounded-3xl bg-ink-gradient px-6 py-8 text-ink-foreground md:px-10 md:py-10">
+            <div className="tech-grid pointer-events-none absolute inset-0" />
+            <Cpu className="pointer-events-none absolute -bottom-8 end-4 h-48 w-48 rotate-12 text-ink-foreground/5 md:end-14" strokeWidth={0.8} />
+            <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="relative">
+              <div className="mb-5 flex items-center gap-2 font-body text-[10px] text-ink-foreground/55"><Link to="/" className="hover:text-spark">{t('nav.home')}</Link><ChevronRight className="h-3 w-3 rtl:rotate-180" />{t('nav.shop')}</div>
+              <span className="font-body text-[10px] font-bold uppercase tracking-[0.18em] text-spark">{t('shop.collection')}</span>
+              <h1 className="heading-display mt-2 text-3xl font-bold md:text-4xl">
+                {search ? `${t('shop.results_for')} “${search}”` : activeCategoryName || (categoryFilter ? categoryFilter.charAt(0).toUpperCase() + categoryFilter.slice(1) : t('shop.all_products'))}
+              </h1>
+            </motion.div>
+          </div>
+        </div>
+
+        <div className="container mx-auto px-4 lg:px-8 py-10">
+          <nav aria-label="Browse categories with pictures" className="mb-8 flex gap-3 overflow-x-auto pb-3 no-scrollbar">
+            {dbCategories.map(cat => (
+              <Link key={cat.id} to={`/shop?category=${cat.slug}`} aria-current={categoryFilter === cat.slug ? 'page' : undefined}
+                className={`group w-28 shrink-0 rounded-2xl border p-2 text-center transition-colors md:w-32 ${categoryFilter === cat.slug ? 'border-neon bg-neon/5' : 'border-border bg-card hover:border-neon/40'}`}>
+                {cat.image_url && <img src={cat.image_url} alt="" loading="lazy" className="aspect-square w-full rounded-xl object-cover" />}
+                <span className="mt-2 block font-body text-[10px] font-bold leading-snug text-foreground">{cat.name}</span>
+              </Link>
+            ))}
+          </nav>
+          <div className="flex flex-col md:flex-row gap-3 mb-6">
+            <div className="relative flex-1">
+              <Search className="absolute start-4 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+              <input type="search" aria-label={t('shop.search')} placeholder={t('shop.search')} value={search} onChange={(e) => setSearch(e.target.value)}
+                className="w-full ps-11 pe-4 py-3 border border-border bg-card font-body text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-neon transition-colors rounded-full shadow-card" />
+            </div>
+            <button onClick={() => setShowFilters(!showFilters)}
+              className="flex items-center gap-2 px-6 py-3 border border-border bg-background font-body text-sm text-foreground hover:border-neon transition-colors md:hidden rounded-full">
+              <SlidersHorizontal className="w-4 h-4" /> {t('shop.filters')}
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-5 md:flex-row md:gap-6">
+            <aside className={`${showFilters ? 'block' : 'hidden'} md:block w-full md:w-56 shrink-0`}>
+              <div className="sticky top-44 space-y-7 rounded-2xl border border-border bg-card p-5 shadow-card">
+                <div>
+                  <h3 className="font-body font-extrabold text-xs mb-4 text-foreground">{t('shop.categories')}</h3>
+                  <div className="space-y-2">
+                    <button onClick={() => setCategory('')}
+                      className={`flex items-center gap-2 rounded-lg w-full text-start font-body text-xs py-2.5 px-2.5 transition-colors ${!categoryFilter ? 'bg-neon/10 text-neon font-bold' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}>
+                      <LayoutGrid className="h-3.5 w-3.5 shrink-0" />{t('shop.all_products')}
+                    </button>
+                    {dbCategories.map(cat => {
+                      const Icon = getCategoryIcon(cat.slug);
+                      return <button key={cat.id} onClick={() => setCategory(cat.slug)}
+                        className={`flex items-center gap-2 rounded-lg w-full text-start font-body text-xs py-2.5 px-2.5 transition-colors ${categoryFilter === cat.slug ? 'bg-neon/10 text-neon font-bold' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}>
+                        {cat.image_url ? <img src={cat.image_url} alt="" loading="lazy" className="h-8 w-8 shrink-0 rounded-md object-cover" /> : <Icon className="h-3.5 w-3.5 shrink-0" />}
+                        {cat.name}
+                      </button>;
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <h3 className="font-body font-extrabold text-xs mb-4 text-foreground">{t('shop.price')}</h3>
+                  <div className="flex gap-3 items-center font-body text-sm">
+                    <input type="number" value={priceRange[0]} onChange={(e) => setPriceRange([+e.target.value, priceRange[1]])}
+                      className="w-full min-w-0 px-2 py-2 border border-border bg-background text-sm text-foreground focus:outline-none focus:border-neon rounded-sm" placeholder="Min" />
+                    <span className="text-muted-foreground">–</span>
+                    <input type="number" value={priceRange[1]} onChange={(e) => setPriceRange([priceRange[0], +e.target.value])}
+                      className="w-full min-w-0 px-2 py-2 border border-border bg-background text-sm text-foreground focus:outline-none focus:border-neon rounded-sm" placeholder="Max" />
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            <div className="min-w-0 flex-1">
+              {availableSizes.length > 0 && (
+                <div className="mb-5 border border-border rounded-2xl bg-card p-3 md:p-4">
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="font-heading font-bold uppercase tracking-wider text-xs md:text-sm text-foreground">
+                      Configuration <span className="text-muted-foreground font-body normal-case text-[10px] md:text-xs">(in stock)</span>
+                    </h3>
+                    {sizeFilter && (
+                      <button onClick={() => setSizeFilter('')} className="text-xs font-body text-neon underline">Clear</button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => setSizeFilter('')}
+                      className={`px-3 py-1.5 border rounded-sm font-body text-xs transition-colors ${
+                        !sizeFilter ? 'border-neon text-neon font-semibold bg-neon/5' : 'border-border text-muted-foreground hover:border-foreground hover:text-foreground'
+                      }`}
+                    >
+                      All
+                    </button>
+                    {availableSizes.map(sz => (
+                      <button
+                        key={sz}
+                        onClick={() => setSizeFilter(sz === sizeFilter ? '' : sz)}
+                        className={`min-w-[44px] px-3 py-1.5 border rounded-sm font-body text-xs transition-colors ${
+                          sizeFilter === sz ? 'border-neon text-neon font-semibold bg-neon/5' : 'border-border text-foreground hover:border-neon'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <p className="font-body text-xs font-semibold text-muted-foreground mb-5">{filtered.length} {t('shop.products_found')}</p>
+              {isLoading ? (
+                <div className="text-center py-20">
+                  <p className="font-body text-muted-foreground">{t('shop.loading')}</p>
+                </div>
+              ) : filtered.length > 0 ? (
+                <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 lg:gap-4">
+                  {filtered.map(product => <ProductCard key={product.id} product={product} />)}
+                </div>
+              ) : (
+                <div className="text-center py-20">
+                  <p className="font-heading text-2xl uppercase font-bold mb-2 text-foreground">{t('shop.no_results')}</p>
+                  <p className="font-body text-sm text-muted-foreground">{t('shop.adjust_filters')}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+      <Footer />
+    </div>
+  );
+};
+
+export default ShopPage;
